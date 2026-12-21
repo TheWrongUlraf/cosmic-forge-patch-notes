@@ -1,0 +1,337 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#101329">
+<title>Cosmic Library</title>
+<style>
+  * { box-sizing:border-box }
+  [hidden] { display:none !important }
+  #board { position:relative; width:fit-content; max-width:100%; margin:auto }
+  #board > img { display:block; max-width:100%; max-height:calc(100dvh - 6rem); margin:auto }
+  #board button { position:absolute; padding:0; border:0; background:none; border-radius:.4rem }
+  #board button:hover { outline:1px solid #ffcd76 }
+  body { margin:0; color:#fff4d6; background:radial-gradient(ellipse at 70% 0,#29234a,transparent 65%),
+    #0c1023; background-attachment:fixed; font:1rem system-ui,sans-serif; color-scheme:dark }
+  main { max-width:78rem; margin:auto; padding:0 clamp(.85rem,3vw,2.5rem) 3rem }
+  header { display:flex; align-items:center; flex-wrap:wrap; gap:.65rem; padding:1.4rem 0 }
+  header:has(#switch:not([hidden])) { position:sticky; top:0; z-index:1; background:#101329 }
+  h1 { margin:0 auto 0 0; font:normal clamp(1.75rem,4vw,2.25rem) Georgia,serif }
+  h1::before { content:"✦"; color:#f5bd6c; margin-right:.4em; font-size:.75em }
+  section { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(42%,12.5rem),1fr));
+    gap:1.55rem clamp(.8rem,2vw,1.5rem) }
+  button, select { color:inherit; font:inherit; cursor:pointer }
+  select, #switch { background:#202641; border:1px solid #555a7a; border-radius:.65rem; padding:.6rem }
+  #switch { color:#ffdc99; padding-inline:1.1rem }
+  @media (max-width:640px) {
+    header:has(#switch:not([hidden])) { display:grid; grid-template-columns:1fr auto; padding:.8rem 0 }
+    header:has(#switch:not([hidden])) h1 { width:auto; margin-bottom:0 }
+  }
+  @media (max-width:640px) { h1 { width:100%; margin-bottom:.4rem } select { flex:1; min-width:0 } }
+  section button { padding:0; border:0; background:none; align-self:start; font-weight:550;
+    font-size:clamp(.88rem,2.5vw,1rem); text-wrap:balance }
+  section button > img { display:block; width:100%; aspect-ratio:4/5; object-fit:contain; margin-bottom:.6rem;
+    filter:drop-shadow(0 5px 9px #02061980) }
+  .caption { display:flex; align-items:center; justify-content:center; min-height:5rem; gap:.25rem }
+  .caption img { width:54px; flex:none }
+  .caption span { overflow-wrap:anywhere }
+  .caption small { display:block; color:#dbceff; margin-top:.25rem; font-size:.95rem }
+  @media (max-width:440px) { .caption { flex-direction:column; min-height:6rem } }
+  @media (max-height:400px) { main { padding-bottom:.5rem } }
+  :focus-visible { outline:2px solid #ffcd76; outline-offset:4px }
+  [role=status] { color:#d9d8ee; text-align:center }
+  dialog { position:fixed; inset:0; width:100%; height:100dvh; max-width:none; max-height:none;
+    background:#070917; border:0; padding:0; color:inherit; overscroll-behavior:contain }
+  dialog::backdrop { background:#070917 }
+  dialog nav { height:3.25rem; display:flex; justify-content:space-between; padding:0 .8rem }
+  dialog button { background:none; border:0; padding:.65rem }
+  #pan { height:calc(100% - 3.25rem); overflow:auto; display:grid; scrollbar-width:thin }
+  #pan img { display:block; width:100%; height:calc(100dvh - 3.25rem); object-fit:contain; cursor:zoom-in }
+  #pan.zoom img { width:max(160vw, 920px); height:auto; cursor:zoom-out }
+  html:has(dialog[open]) { overflow:hidden }
+</style>
+<main>
+  <header><h1>Cosmic Library</h1>
+    <button hidden id="switch">Cards</button>
+    <select hidden id="guardian" aria-label="Guardian"><option value="">All Guardians</option></select>
+    <select hidden id="type" aria-label="Card type"><option value="">All types</option></select>
+  </header>
+  <div role="status"></div>
+  <div id="board" hidden></div>
+  <section aria-label="Cards" hidden></section>
+</main>
+<dialog aria-label="Full card">
+  <nav><button id="back">‹ Back</button><button id="zoom">Zoom in</button></nav>
+  <div id="pan"></div>
+</dialog>
+<script>
+  const pages = location.pathname.startsWith("/cosmic-forge-patch-notes/cosmic/");
+  let manifest = null;
+  const asset = path => manifest?.assets[path] ? `${path}?v=${manifest.assets[path]}` : path;
+  let paint;
+  async function preparePainter() {
+    const script = document.createElement("script");
+    script.src = asset("art.js");
+    await new Promise((resolve, reject) => {
+      script.onload = resolve;
+      script.onerror = () => reject(new Error("Library painter unavailable"));
+      document.head.append(script);
+    }).finally(() => script.remove());
+    paint = window.CosmicBoardGifts.libraryPainter(asset);
+  }
+  const icons = new Map();
+  const grid = document.querySelector("section");
+  const board = document.querySelector("#board");
+  const toggle = document.querySelector("#switch");
+  let version = "";
+  const notice = document.querySelector("[role=status]");
+  let cards = [];
+  let initialized = false;
+  let loading = false;
+  let requested = false;
+  const viewer = document.querySelector("dialog");
+  const pan = document.querySelector("#pan");
+  const zoom = document.querySelector("#zoom");
+  function magnify(enabled) {
+    pan.classList.toggle("zoom", enabled);
+    zoom.textContent = enabled ? "Zoom out" : "Zoom in";
+    pan.scrollTo((pan.scrollWidth - pan.clientWidth) / 2, 0);
+  }
+  zoom.onclick = () => magnify(!pan.classList.contains("zoom"));
+  history.scrollRestoration = "manual";
+  document.querySelector("#back").onclick = () => history.back();
+  viewer.oncancel = event => {
+    event.preventDefault();
+    history.back();
+  };
+  function openCard(card) {
+    viewer.dataset.card = card.id;
+    const image = new Image();
+    image.alt = card.name;
+    image.src = asset(`${card.id}.webp`);
+    image.onclick = zoom.onclick;
+    pan.replaceChildren(image);
+    viewer.showModal();
+    magnify(false);
+    const full = new Image();
+    full.src = asset(`${card.id}.png`);
+    full.decode().then(() => {
+      if (image.isConnected) {
+        full.alt = image.alt;
+        full.onclick = zoom.onclick;
+        image.replaceWith(full);
+      }
+    }).catch(error => {
+      console.error(error);
+      if (image.isConnected) load();
+    });
+  }
+  const filters = [...document.querySelectorAll("select")];
+  function remember() {
+    if (!history.state?.card) history.replaceState({
+      ...history.state, guardian:filters[0].value, type:filters[1].value, top:scrollY
+    }, "");
+  }
+  toggle.onclick = () => {
+    remember();
+    const state = history.state;
+    history.replaceState({...state, view:board.hidden ? "board" : "cards",
+      otherTop:state.top, top:state.otherTop || 0}, "");
+    restore();
+  };
+  for (const filter of filters) filter.onchange = () => {
+    draw();
+    remember();
+  };
+  addEventListener("pagehide", remember);
+  function restore() {
+    const state = history.state || {};
+    board.hidden = !version || state.view === "cards";
+    toggle.hidden = !version;
+    toggle.textContent = board.hidden ? "Board" : "Cards";
+    grid.hidden = !board.hidden;
+    for (const filter of filters) filter.hidden = grid.hidden;
+    const keep = viewer.open && viewer.dataset.card === state.card && cards.some(c => c.id === state.card);
+    if (viewer.open && !keep) {
+      viewer.close();
+      pan.replaceChildren();
+    }
+    for (const f of filters) {
+      f.value = state[f.id] || "";
+      if (f.selectedIndex < 0) f.selectedIndex = 0;
+    }
+    if (board.hidden) draw();
+    else notice.textContent = "";
+    scrollTo(0, state.top || 0);
+    const tile = [...(board.hidden ? grid : board).children].find(item => item.dataset.card === state.card);
+    if (tile && !keep) {
+      openCard(cards.find(card => card.id === state.card));
+    } else if (!tile && state.card) {
+      history.back();
+    }
+  }
+  addEventListener("popstate", restore);
+
+  function options() {
+    for (const filter of filters) {
+      const values = new Set(cards.map(card => card[filter.id]));
+      filter.length = 1;
+      for (const value of [...values].sort()) filter.add(new Option(value, value));
+    }
+  }
+
+  function details(name, card) {
+    const value = card.balance ?? window.CosmicBoardGifts?.STATES[card.state];
+    if (name.querySelector("small")?.textContent === value) return;
+    name.querySelector("small")?.remove();
+    if (value != null) {
+      const line = document.createElement("small");
+      line.textContent = value;
+      name.append(line);
+    }
+  }
+  function bindCard(tile, card) {
+    tile.dataset.card = card.id;
+    tile.onclick = () => {
+      remember();
+      history.pushState({...history.state, card:card.id}, "");
+      openCard(card);
+    };
+  }
+  function draw() {
+    const matches = cards.filter(card => filters.every(f => !f.value || card[f.id] === f.value));
+    grid.replaceChildren(...matches.map(card => {
+      const tile = document.createElement("button");
+      const image = new Image();
+      image.alt = "";
+      image.loading = "lazy";
+      image.src = asset(`${card.id}.webp`);
+      const caption = document.createElement("span");
+      caption.className = "caption";
+      const name = document.createElement("span");
+      name.textContent = card.name;
+      details(name, card);
+      caption.append(name);
+      if (icons.has(card.id)) caption.prepend(icons.get(card.id).image);
+      tile.append(image, caption);
+      bindCard(tile, card);
+      return tile;
+    }));
+    notice.textContent = grid.hidden || matches.length ? "" : cards.length ? "No matching cards" : "No cards yet";
+  }
+
+  async function load() {
+    if (loading) {
+      requested = true;
+      return;
+    }
+    loading = true;
+    try {
+      const read = path => fetch(path, {cache:"no-store", credentials:"omit", signal:AbortSignal.timeout(20000)});
+      let latest = null;
+      if (pages) {
+        const marker = await read(`latest.json?t=${Math.floor(Date.now()/10000)}`);
+        if (!marker.ok) throw new Error(`Library update: ${marker.status}`);
+        latest = await marker.json();
+        if (initialized && JSON.stringify(latest) === JSON.stringify(manifest)) return;
+      }
+      const response = await read(latest ? latest.view : `view?version=${version}`);
+      if (latest && !response.ok) throw new Error(`Library view: ${response.status}`);
+      const fallback = !response.ok && await read("cards");
+      if (fallback && !fallback.ok) throw new Error(`Collection: ${fallback.status}`);
+      const {cards:updated, board:next} = fallback ? {cards:await fallback.json(), board:null} : await response.json();
+      const changedView = !!version !== !!next;
+      if (next?.image && (!pages || next.version !== version)) {
+        const image = new Image();
+        image.alt = next.surface.replace("-", " ") + " board";
+        image.src = next.image;
+        await image.decode();
+        const targets = next.targets.map(({id,x,y,w,h}) => {
+          const card = updated.find(c => c.id === id);
+          const button = document.createElement("button");
+          button.setAttribute("aria-label", card.name);
+          Object.assign(button.style, {left:`${100*x}%`, top:`${100*y}%`, width:`${100*w}%`, height:`${100*h}%`});
+          bindCard(button, card);
+          return button;
+        });
+        board.replaceChildren(image, ...targets);
+        board.dataset.surface = next.surface;
+        version = next.version;
+      } else if (!next) {
+        board.replaceChildren();
+        version = "";
+      }
+      const artChanged = latest && manifest && JSON.stringify(latest.assets) !== JSON.stringify(manifest.assets);
+      manifest = latest;
+      if (artChanged) {
+        icons.clear();
+        paint = null;
+        if (viewer.open) {
+          const card = updated.find(c => c.id === viewer.dataset.card);
+          if (card) openCard(card);
+        }
+      }
+      const visible = new Set(updated.map(card => card.id));
+      const regroup = artChanged || !initialized || changedView || updated.length !== cards.length ||
+        updated.some((card, i) => card.id !== cards[i].id);
+      for (const key of icons.keys()) if (!visible.has(key)) icons.delete(key);
+      const withdrawn = initialized && cards.some(card => !visible.has(card.id));
+      if (withdrawn) {
+        remember();
+        cards = cards.filter(card => visible.has(card.id));
+        options();
+        restore();
+      }
+      if (!paint && updated.some(card => card.art)) {
+        try {
+          await preparePainter();
+        } catch (error) {
+          console.error(error);
+        }
+      }
+      if (paint) await Promise.all(updated.filter(card => card.art).map(async card => {
+        const signature = JSON.stringify(card);
+        if (icons.get(card.id)?.signature === signature) return;
+        try {
+          const image = await paint(card);
+          icons.set(card.id, {signature, image});
+          const row = grid.querySelector(`[data-card="${card.id}"] .caption`);
+          if (row) {
+            row.querySelector("img")?.remove();
+            row.prepend(image);
+          }
+        } catch (error) {
+          console.error(error);
+        }
+      }));
+      if (!regroup || (!changedView && withdrawn && cards.length === updated.length)) {
+        for (const card of updated) {
+          const name = grid.querySelector(`[data-card="${card.id}"] .caption > span`);
+          if (name) details(name, card);
+        }
+        cards = updated;
+        return;
+      }
+      if (initialized) remember();
+      cards = updated;
+      initialized = true;
+      options();
+      restore();
+    } catch (error) {
+      console.error(error);
+      if (!initialized) notice.textContent = "Library unavailable";
+    } finally {
+      loading = false;
+      if (requested) {
+        requested = false;
+        load();
+      }
+    }
+  }
+  setInterval(() => { if (!document.hidden) load(); }, 5000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
+  addEventListener("pageshow", event => { if (event.persisted) load(); });
+  addEventListener("online", load);
+  load();
+</script>
+</html>
