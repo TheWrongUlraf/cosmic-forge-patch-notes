@@ -821,10 +821,11 @@ globalThis.CosmicOwlGiftArt = {"scale":4,"rim":123.33333333333333,"atlas":"/asse
       if (event.target.disabled && event.relatedTarget === null) return;
       if (!popup.contains(event.relatedTarget)) { popup.hidden = true; add.setAttribute("aria-expanded", "false"); }
     });
+    for (const id of Object.keys(NAMES)) void tooltips?.warmCard?.(id);
     const ready = Promise.all([...Object.keys(NAMES).flatMap(id => Object.keys(STATES).map(state => {
       const image = new Image();
       image.src = assetSource(id, state);
-      return Promise.all([decodeImage(image, `${NAMES[id]} (${STATES[state]})`), tooltips?.prepareCard?.(id)])
+      return decodeImage(image, `${NAMES[id]} (${STATES[state]})`)
         .then(() => { assets.set(image.getAttribute("src"), image); });
     })), decodeImage(trail, "the Trail of the Hare cosmetic"),
     root.CosmicHareTrail.load(decodeImage).then(artwork => { trailArtwork = artwork; })]).then(render);
@@ -1576,11 +1577,10 @@ globalThis.CosmicOwlGiftArt = {"scale":4,"rim":123.33333333333333,"atlas":"/asse
     }
     function loadImages(entries) {
       const next = new Map(), pending = [];
-      const cardReadiness = new Map(entries.map(gift => [gift.id, tooltips?.prepareCard?.(gift.id)]));
+      for (const gift of entries) void tooltips?.warmCard?.(gift.id);
       function add(key, source, description, frame) {
         const image = new Image(); image.src = source; image.alt = "";
-        pending.push(Promise.all([root.CosmicBoardGifts.decodeImage(image, description),
-          cardReadiness.get(key.split(":")[0])]).then(async () => {
+        pending.push(root.CosmicBoardGifts.decodeImage(image, description).then(async () => {
           next.set(key, frame ? await root.CosmicBoardGifts.framedIcon(image) : image);
           if (key === "owl-legacy:ready") {
             next.set("owl-legacy:eyes", await root.CosmicBoardGifts.prepareOwlLegacyEyes(image));
