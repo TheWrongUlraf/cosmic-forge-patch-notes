@@ -136,6 +136,10 @@ globalThis.CosmicOwlGiftArt = {"scale":4,"rim":123.33333333333333,"atlas":"/asse
     for (const [state, label] of Object.entries(STATES)) {
       const button = append(label, () => change(state));
       button.dataset.giftStatus = state;
+      // A disabled choice cannot take focus; native blur can dismiss the menu.
+      button.addEventListener("pointerdown", event => {
+        if (button.matches(":disabled")) event.preventDefault();
+      });
       button.setAttribute("aria-pressed", String(gift.state === state));
       button.setAttribute("aria-description", STATE_DESCRIPTIONS[state]);
     }
@@ -404,7 +408,11 @@ globalThis.CosmicOwlGiftArt = {"scale":4,"rim":123.33333333333333,"atlas":"/asse
       const after = right - targetBox.right - gap, before = targetBox.left - gap - left;
       let x = after >= box.width || after >= before ? targetBox.right + gap : targetBox.left - gap - box.width;
       x = Math.max(left, Math.min(x, right - box.width));
-      const y = Math.max(top, Math.min(targetBox.top, bottom - box.height));
+      let y = Math.max(top, Math.min(targetBox.top, bottom - box.height));
+      if (x < targetBox.right && x + box.width > targetBox.left) {
+        if (targetBox.bottom + gap + box.height <= bottom) y = targetBox.bottom + gap;
+        else if (targetBox.top - gap - box.height >= top) y = targetBox.top - gap - box.height;
+      }
       popup.style.left = `${(x - parentBox.left) / scaleX + parent.scrollLeft - parent.clientLeft}px`;
       popup.style.top = `${(y - parentBox.top) / scaleY + parent.scrollTop - parent.clientTop}px`;
     }
@@ -1627,7 +1635,6 @@ globalThis.CosmicOwlGiftArt = {"scale":4,"rim":123.33333333333333,"atlas":"/asse
         popupReturnHome.append(popup);
         popupReturnHome = null;
       }
-      for (const listener of listeners) listener();
     }
     function pointerCard(event, fallback) {
       if (!event.detail) return fallback;
@@ -1702,7 +1709,7 @@ globalThis.CosmicOwlGiftArt = {"scale":4,"rim":123.33333333333333,"atlas":"/asse
         if (id === "foresight") {
           foresightPicker = root.CosmicOwlBoard.createGazePicker({
             id: "foresight-prediction", label: "Predicted Gaze" });
-          foresightPicker.element.addEventListener("change", render);
+          foresightPicker.element.addEventListener("change", renderMenu);
           menu.append(foresightPicker.element);
         }
         if (id === "three-perspectives") {
@@ -1716,11 +1723,11 @@ globalThis.CosmicOwlGiftArt = {"scale":4,"rim":123.33333333333333,"atlas":"/asse
           const attempt = game?.perspectives?.();
           night.value = attempt?.startedDay === undefined ? "" :
             String(BigInt(attempt.endedDay ?? attempt.currentDay) - BigInt(attempt.startedDay) + 1n);
-          night.addEventListener("input", render);
+          night.addEventListener("input", renderMenu);
           label.append(document.createTextNode("Adjust attempt night"), night); menu.append(label);
           perspectivesPicker = root.CosmicOwlBoard.createGazePicker({
             id: "perspectives-focus", label: "Night focus" });
-          perspectivesPicker.element.addEventListener("change", render);
+          perspectivesPicker.element.addEventListener("change", renderMenu);
           menu.append(perspectivesPicker.element);
           const correct = document.createElement("button");
           correct.type = "button"; correct.dataset.perspectivesCorrect = ""; correct.textContent = "Apply focus";
@@ -1736,6 +1743,7 @@ globalThis.CosmicOwlGiftArt = {"scale":4,"rim":123.33333333333333,"atlas":"/asse
         for (const label of gift.actions) {
           const action = document.createElement("button");
           action.type = "button"; action.textContent = label; action.disabled = true;
+          if (label === "Invoke") action.classList.add("menu-invoke");
           if (id === "an-eye-for-starlight" && label === "Invoke" && game) {
             action.dataset.eyeInvoke = "";
             action.addEventListener("click", () => { void game.invokeEye(); });
@@ -1793,6 +1801,8 @@ globalThis.CosmicOwlGiftArt = {"scale":4,"rim":123.33333333333333,"atlas":"/asse
         const gift = catalog.find(gift => gift.id === id);
         const activation = document.createElement("button");
         activation.type = "button"; activation.dataset.hootActivate = "";
+        activation.classList.add("menu-invoke");
+        activation.textContent = "Invoke · 1 Clarity";
         activation.addEventListener("click", () => {
           if (!settled || !prepared || !shared.canAct()) return;
           void game?.invokeHoot();
@@ -1857,9 +1867,12 @@ globalThis.CosmicOwlGiftArt = {"scale":4,"rim":123.33333333333333,"atlas":"/asse
           }
         }
       }
-      render();
+      renderMenu();
       positionMenu();
       (menu.querySelector('[aria-pressed="true"]') || menu.querySelector("input, button"))?.focus();
+    }
+    function clarityAmount(progress) {
+      return progress ? `${progress.gained}/${progress.target}` : "\u2014";
     }
     function render() {
       manager.disabled = !prepared || commandPending;
@@ -1915,7 +1928,7 @@ globalThis.CosmicOwlGiftArt = {"scale":4,"rim":123.33333333333333,"atlas":"/asse
         button.setAttribute("aria-label", label);
         if (id === "owl-legacy") {
           const progress = game?.owlLegacy?.();
-          const amount = progress ? `${progress.gained}/${progress.target}` : "\u2014";
+          const amount = clarityAmount(progress);
           const tracking = root.CosmicBoardGifts.legacyTrackerVisible(giftStatus);
           if (tracking) button.setAttribute("aria-label", `${gift.label}: ${root.CosmicBoardGifts.STATES[giftStatus]}; `
             + `${amount} recorded Clarity toward awakening. Open card controls`);
@@ -1931,8 +1944,6 @@ globalThis.CosmicOwlGiftArt = {"scale":4,"rim":123.33333333333333,"atlas":"/asse
             button.append(counter);
           }
           if (tracking) root.CosmicBoardGifts.drawOwlLegacyProgress(counter, images.get("legacy:clarity"), amount);
-          const text = menu.querySelector("#owl-legacy-awakening-progress");
-          if (text) text.textContent = `Clarity: ${amount}`;
           let power = button.querySelector(".owl-power-level");
           const level = game?.owlPower?.()?.level ?? 0;
           if (!level) power?.remove();
@@ -1993,19 +2004,23 @@ globalThis.CosmicOwlGiftArt = {"scale":4,"rim":123.33333333333333,"atlas":"/asse
           } else marker?.remove();
         }
       }
+      renderMenu();
+      document.querySelector("#hoot-shell").dataset.stage = String(state.stage);
+      for (const listener of listeners) listener();
+    }
+    function renderMenu() {
       for (const button of menu.querySelectorAll("[data-gift-status]")) {
         const next = button.dataset.giftStatus;
-        button.setAttribute("aria-pressed", String(game?.giftStatus?.(menuId) === next));
+        const selected = game?.giftStatus?.(menuId) === next;
+        const needsPrediction = menuId === "foresight" && next === "active" && !selected && !foresightPicker?.value;
+        button.setAttribute("aria-pressed", String(selected));
         button.disabled = commandPending || !prepared || !game?.canCorrectGiftStatus?.(menuId)
-          || menuId === "foresight" && next === "active" && game?.giftStatus?.(menuId) !== "active"
-            && !foresightPicker?.value;
-        if (menuId === "foresight" && next === "active" && game?.giftStatus?.(menuId) !== "active") {
-          button.title = "Choose a prediction first.";
-        }
+          || needsPrediction;
+        if (needsPrediction) button.title = "Choose a prediction first.";
+        else button.removeAttribute("title");
       }
       const activation = menu.querySelector("[data-hoot-activate]");
       if (activation) {
-        activation.textContent = "Invoke Â· 1 Clarity";
         activation.disabled = commandPending || !prepared || !settled || !shared?.canAct() || !game?.canInvokeHoot?.();
         activation.disabled ||= game?.giftStatus?.(menuId) !== "ready";
       }
@@ -2020,12 +2035,15 @@ globalThis.CosmicOwlGiftArt = {"scale":4,"rim":123.33333333333333,"atlas":"/asse
       powerControls?.update();
       if (legacyCorrection) {
         legacyCorrection.parentElement.hidden = game?.giftStatus?.(menuId) !== "ready";
-        menu.querySelector("#owl-legacy-awakening-progress").hidden = game?.giftStatus?.(menuId) !== "ready";
+        const progress = game?.owlLegacy?.();
+        const text = menu.querySelector("#owl-legacy-awakening-progress");
+        text.textContent = `Clarity: ${clarityAmount(progress)}`;
+        text.hidden = legacyCorrection.parentElement.hidden;
         legacyCorrection.disabled = commandPending || !prepared || !settled || !shared?.canAct()
           || !game?.canCorrectLegacyProgress?.();
         const input = menu.querySelector("#owl-legacy-clarity-correction");
         input.disabled = legacyCorrection.disabled;
-        if (input.dataset.edited !== "true") input.value = game?.owlLegacy?.()?.gained ?? "";
+        if (input.dataset.edited !== "true") input.value = progress?.gained ?? "";
       }
       for (const button of menu.querySelectorAll("[data-hoot-stage]")) {
         button.setAttribute("aria-pressed", String(Number(button.dataset.hootStage) === state.stage));
@@ -2045,7 +2063,7 @@ globalThis.CosmicOwlGiftArt = {"scale":4,"rim":123.33333333333333,"atlas":"/asse
         if (!invoke) continue;
         const effect = game[readEffect]?.() ?? null;
         invoke.disabled = commandPending || !effect || !game[canInvoke]?.();
-        invoke.textContent = `Invoke Â· ${cost.replace("shared ", "")}`;
+        invoke.textContent = `Invoke · ${cost.replace("shared ", "")}`;
         menu.querySelector("#owl-card-action-blocker").textContent = effect
           ? ""
           : `The automatic ${name} state is unavailable; Invoke is disabled.`;
@@ -2054,7 +2072,7 @@ globalThis.CosmicOwlGiftArt = {"scale":4,"rim":123.33333333333333,"atlas":"/asse
       if (swivelInvoke) {
         const swivel = game.swivel?.() ?? null;
         swivelInvoke.disabled = commandPending || !swivel || !game.canInvokeSwivel?.();
-        swivelInvoke.textContent = "Invoke Â· 1 Dust";
+        swivelInvoke.textContent = "Invoke · 1 Dust";
         menu.querySelector("#owl-card-action-blocker").textContent = swivel
           ? ""
           : "The automatic Swivel state is unavailable; Invoke is disabled.";
@@ -2069,7 +2087,7 @@ globalThis.CosmicOwlGiftArt = {"scale":4,"rim":123.33333333333333,"atlas":"/asse
         prediction.disabled = commandPending || !effect || !!active || !game.canChooseForesight?.();
         prediction.update(game.currentGaze?.() ?? null, game.swivel?.() ?? null);
         forecast.disabled = commandPending || !effect || !game.canInvokeForesight?.(prediction.value);
-        forecast.textContent = "Invoke Â· 2 Clarity";
+        forecast.textContent = "Invoke · 2 Clarity";
         menu.querySelector("#owl-card-action-blocker").textContent = effect
           ? ""
           : "The automatic Foresight state is unavailable; Invoke is disabled.";
@@ -2078,7 +2096,7 @@ globalThis.CosmicOwlGiftArt = {"scale":4,"rim":123.33333333333333,"atlas":"/asse
       if (perspectives) {
         const effect = game.perspectives?.() ?? null;
         perspectives.disabled = commandPending || !effect || !game.canInvokePerspectives?.();
-        perspectives.textContent = "Invoke Â· 3 Clarity";
+        perspectives.textContent = "Invoke · 3 Clarity";
         menu.querySelector("#owl-card-action-blocker").textContent = effect
           ? ""
           : "The automatic Three Perspectives state is unavailable; Invoke is disabled.";
@@ -2129,8 +2147,6 @@ globalThis.CosmicOwlGiftArt = {"scale":4,"rim":123.33333333333333,"atlas":"/asse
       }
       const blocker = menu.querySelector("#owl-card-action-blocker");
       if (blocker) blocker.hidden = !blocker.textContent;
-      document.querySelector("#hoot-shell").dataset.stage = String(state.stage);
-      for (const listener of listeners) listener();
     }
     function foresightDescription(effect) {
       if (!effect.prediction) return "no prediction yet";
