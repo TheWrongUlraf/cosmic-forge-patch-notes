@@ -478,8 +478,16 @@ globalThis.CosmicOwlGiftArt = {"scale":4,"rim":123.33333333333333,"atlas":"/asse
     nightTrail.className = "board-hare-trail";
     nightTrail.setAttribute("role", "img");
     const images = [], targets = [], listeners = new Set(), assets = new Map();
-    const positionMenu = anchorMenu(popup, () => popupGift
-      ? targets.find(target => target.dataset.giftId === popupGift) : add);
+    const menuTarget = () => popupGift
+      ? targets.find(target => target.dataset.giftId === popupGift) : add;
+    const positionMenu = anchorMenu(popup, menuTarget);
+    function dismissMenu() {
+      popup.hidden = true;
+      add.setAttribute("aria-expanded", "false");
+      positionMenu();
+      const target = menuTarget();
+      (target?.isConnected && !target.disabled ? target : add).focus({ preventScroll: true });
+    }
     const positionCounter = anchorMenu(counterEditor, () =>
       targets.find(target => target.dataset.giftId === counterGift));
     function place(element, position) {
@@ -655,7 +663,7 @@ globalThis.CosmicOwlGiftArt = {"scale":4,"rim":123.33333333333333,"atlas":"/asse
           popup.append(label);
         }
       }
-      action("Done", () => { popup.hidden = true; positionMenu(); add.focus(); });
+      action("Done", dismissMenu);
       updateCounter();
       positionMenu();
       popup.querySelector("button:not(:disabled), input:not(:disabled)")?.focus();
@@ -837,7 +845,7 @@ globalThis.CosmicOwlGiftArt = {"scale":4,"rim":123.33333333333333,"atlas":"/asse
       if (!counterEditor.contains(event.relatedTarget) && !countWarning && !counterDirty) counterEditor.hidden = true;
     });
     popup.addEventListener("keydown", event => {
-      if (event.key === "Escape") { popup.hidden = true; add.setAttribute("aria-expanded", "false"); add.focus(); }
+      if (event.key === "Escape") dismissMenu();
     });
     popup.addEventListener("focusout", event => {
       if (event.target.disabled && event.relatedTarget === null) return;
@@ -2153,7 +2161,11 @@ globalThis.CosmicOwlGiftArt = {"scale":4,"rim":123.33333333333333,"atlas":"/asse
         button.disabled ||= game?.giftStatus?.(menuId) !== "ready";
       }
       if (foresightPicker) {
-        const home = game?.giftStatus?.(menuId) === "ready" ? menu : menu.querySelector(".menu-more-corrections");
+        const corrections = menu.querySelector(".menu-more-corrections");
+        const home = game?.giftStatus?.(menuId) === "ready" ? menu : corrections;
+        const summary = corrections.querySelector("summary");
+        const caption = home === menu ? "Adjust nights" : "Prediction and nights";
+        if (summary.textContent !== caption) summary.textContent = caption;
         if (foresightPicker.element.parentElement !== home) {
           if (home === menu) menu.insertBefore(foresightPicker.element, menu.querySelector(".menu-actions"));
           else home.append(foresightPicker.element);

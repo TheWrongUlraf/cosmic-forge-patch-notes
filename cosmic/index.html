@@ -200,6 +200,13 @@
   }
   function draw() {
     const matches = cards.filter(card => filters.every(f => !f.value || card[f.id] === f.value));
+    notice.textContent = grid.hidden || matches.length ? "" : cards.length ? "No matching cards" : "No cards yet";
+    // Keep the dialog's native focus return target and its decoded thumbnail on Back.
+    if (matches.length === grid.childElementCount && matches.every((card, index) => {
+      const tile = grid.children[index];
+      return tile.dataset.card === card.id && tile.firstElementChild.getAttribute("src") === asset(`${card.id}.webp`)
+        && tile.querySelector(".caption > span").firstChild?.textContent === card.name;
+    })) return;
     grid.replaceChildren(...matches.map(card => {
       const tile = document.createElement("button");
       const image = new Image();
@@ -217,7 +224,6 @@
       bindCard(tile, card);
       return tile;
     }));
-    notice.textContent = grid.hidden || matches.length ? "" : cards.length ? "No matching cards" : "No cards yet";
   }
 
   async function load() {
