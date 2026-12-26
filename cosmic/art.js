@@ -12,8 +12,20 @@ globalThis.CosmicOwlGiftArt = {"scale":4,"rim":123.33333333333333,"atlas":"/asse
   };
   const STATES = { ready: "Kindled", active: "Shining", used: "Faded" };
   const DECODE_TIMEOUT_MS = 20000;
-  let decoding = Promise.resolve();
-  function decodePreparedImage(image) {
+  const MAX_DECODE_PROMOTIONS = 8;
+  const readyDecodes = [];
+  let decoding = Promise.resolve(), promotions = 0;
+  function decodeNext() {
+    // Recheck the selected figure at admission. Even a hidden layer can be
+    // required for its first frame. Give the oldest waiter a regular turn.
+    const priority = promotions < MAX_DECODE_PROMOTIONS
+      ? readyDecodes.findIndex(({ figure }) => figure?.isConnected && !figure.closest("[hidden]"))
+      : -1;
+    promotions = priority > 0 ? promotions + 1 : 0;
+    const [next] = readyDecodes.splice(Math.max(0, priority), 1);
+    return next.run();
+  }
+  function decodePreparedImage(image, figure) {
     let timer, admit, expired = false;
     const deadline = new Promise((_, reject) => {
       timer = setTimeout(() => {
@@ -23,13 +35,15 @@ globalThis.CosmicOwlGiftArt = {"scale":4,"rim":123.33333333333333,"atlas":"/asse
     });
     const work = new Promise((resolve, reject) => {
       function enqueue() {
-        const decode = decoding.then(() => {
-          if (expired) throw new Error("Image decoding expired before admission.");
-          return image.decode();
-        });
-        const result = Promise.race([decode, deadline]);
-        decoding = result.then(() => undefined, () => undefined);
-        result.then(resolve, reject);
+        function run() {
+          const decode = Promise.resolve().then(() => {
+            if (expired) throw new Error("Image decoding expired before admission.");
+            return image.decode();
+          });
+          return Promise.race([decode, deadline]).then(resolve, reject);
+        }
+        readyDecodes.push({ figure: figure ?? image.closest?.("figure"), run });
+        decoding = decoding.then(decodeNext);
       }
       // Serialize decoding, not downloading: another board's missing bytes must not hold ready art.
       if (image.complete !== false) enqueue();
@@ -230,20 +244,20 @@ globalThis.CosmicOwlGiftArt = {"scale":4,"rim":123.33333333333333,"atlas":"/asse
     });
     return positions;
   }
-  async function decodeImage(image, description) {
+  async function decodeImage(image, description, figure) {
     image.loading = "eager";
     // Even cached low-priority images can queue behind pending refresh requests.
     image.fetchPriority = "high";
     const source = image.getAttribute("src");
     const location = source?.startsWith("data:") ? "embedded artwork" : source;
     try {
-      await decodePreparedImage(image);
+      await decodePreparedImage(image, figure);
     } catch (error) {
       console.warn(`Image could not be decoded; retrying ${location} once.`, error);
       await new Promise(resolve => setTimeout(resolve, 150));
       image.src = source;
       try {
-        await decodePreparedImage(image);
+        await decodePreparedImage(image, figure);
       } catch (retryError) {
         throw new Error(`Could not load ${description} from ${location}.`, { cause: retryError });
       }
