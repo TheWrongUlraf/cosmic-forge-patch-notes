@@ -205,9 +205,25 @@
       name.append(line);
     }
   }
+  // Touch adjustment can send a click to a neighbor and round the original coordinates.
+  let boardTouch;
+  board.onpointerdown = event => {
+    const hit = document.elementFromPoint(event.clientX, event.clientY);
+    boardTouch = event.pointerType === "touch" && hit?.parentNode === board && hit.dataset.card
+      ? {id:event.pointerId, hit} : null;
+  };
+  board.onpointercancel = () => { boardTouch = null; };
   function bindCard(tile, card) {
     tile.dataset.card = card.id;
-    tile.onclick = () => {
+    tile.onclick = event => {
+      const touch = boardTouch;
+      boardTouch = null;
+      if (event.pointerType === "touch" && touch?.id === event.pointerId &&
+          tile.parentNode === board && touch.hit.parentNode === board && touch.hit !== tile) {
+        touch.hit.focus({preventScroll:true});
+        touch.hit.click();
+        return;
+      }
       remember();
       history.pushState({...history.state, card:card.id}, "");
       openCard(card);
