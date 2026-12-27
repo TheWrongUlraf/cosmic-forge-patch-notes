@@ -1755,6 +1755,7 @@ globalThis.CosmicOwlGiftArt = {"scale":4,"rim":123.33333333333333,"atlas":"/asse
       manager.setAttribute("aria-expanded", String(id === null));
       for (const [key, button] of giftButtons) button.setAttribute("aria-expanded", String(key === id));
       menu.replaceChildren();
+      menu.style.maxHeight = "";
       powerControls = null;
       foresightPicker = null;
       perspectivesPicker = null;
@@ -1962,6 +1963,17 @@ globalThis.CosmicOwlGiftArt = {"scale":4,"rim":123.33333333333333,"atlas":"/asse
             if (perspectivesPicker) {
               details.addEventListener("toggle", () => {
                 if (!details.isConnected || popup.hidden) return;
+                // If revealing Apply would split the tracker, start just below it instead.
+                menu.style.maxHeight = "";
+                const track = menu.querySelector(".owl-perspectives-track");
+                if (details.open && !track.hidden) {
+                  const overflow = menu.scrollHeight - menu.clientHeight;
+                  const top = track.offsetTop - menu.offsetTop;
+                  const bottom = top + track.offsetHeight;
+                  if (overflow > top && overflow < bottom) {
+                    menu.style.maxHeight = `${menu.scrollHeight - bottom}px`;
+                  }
+                }
                 // Keep the disclosure reachable even when the whole section cannot fit.
                 menu.scrollTop = details.open ? details.offsetTop - menu.offsetTop : 0;
               });
