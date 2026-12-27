@@ -9,8 +9,8 @@
   [hidden] { display:none !important }
   #board { position:relative; width:fit-content; max-width:100%; margin:auto }
   #board > img { display:block; max-width:100%; max-height:calc(100dvh - 6rem); margin:auto }
-  #board button { position:absolute; padding:0; border:0; background:none; border-radius:.4rem }
-  #board button:hover { outline:1px solid #ffcd76 }
+  #board button { position:absolute; translate:-50% -50%; padding:0; border:0; background:none; border-radius:.4rem }
+  #board button:active { outline:1px solid #ffcd76 }
   body { margin:0; color:#fff4d6; background:radial-gradient(ellipse at 70% 0,#29234a,transparent 65%),
     #0c1023; background-attachment:fixed; font:1rem system-ui,sans-serif; color-scheme:dark }
   main { max-width:78rem; margin:auto; padding:0 clamp(.85rem,3vw,2.5rem) 3rem }
@@ -29,14 +29,23 @@
   }
   @media (max-width:640px) { h1 { width:100%; margin-bottom:.4rem } select { flex:1; min-width:0 } }
   section button { padding:0; border:0; background:none; align-self:start; font-weight:550;
-    font-size:clamp(.88rem,2.5vw,1rem); text-wrap:balance }
+    font-size:clamp(.88rem,2.5vw,1rem); text-wrap:balance; border-radius:.65rem; scroll-margin:8px;
+    --card-glow:0 0 0 4px #ffcd7614, 0 0 22px #ffbd533d }
+  section button:focus-visible, section button:active { box-shadow:var(--card-glow) }
+  @media (hover:hover) and (pointer:fine) {
+    :where(#board button):hover { outline:1px solid #ffcd76 }
+    :where(section button):hover { outline:1px solid #ffcd76; outline-offset:4px; box-shadow:var(--card-glow) }
+  }
+  @media (prefers-reduced-motion:no-preference) {
+    section button { transition:box-shadow 140ms ease-out }
+  }
   section button > img { display:block; width:100%; aspect-ratio:4/5; object-fit:contain; margin-bottom:.6rem;
     filter:drop-shadow(0 5px 9px #02061980) }
-  .caption { display:flex; align-items:center; justify-content:center; min-height:5rem; gap:.25rem }
+  .caption { display:flex; align-items:flex-start; justify-content:center; gap:.25rem; padding-bottom:.4rem }
   .caption img { width:54px; flex:none }
   .caption span { overflow-wrap:anywhere }
   .caption small { display:block; color:#dbceff; margin-top:.25rem; font-size:.95rem }
-  @media (max-width:440px) { .caption { flex-direction:column; min-height:6rem } }
+  @media (max-width:440px) { .caption { gap:0 } }
   @media (max-height:400px) { main { padding-bottom:.5rem } }
   :focus-visible { outline:2px solid #ffcd76; outline-offset:4px }
   [role=status] { color:#d9d8ee; text-align:center }
@@ -84,6 +93,11 @@
   const board = document.querySelector("#board");
   const toggle = document.querySelector("#switch");
   let version = "";
+  function clearBoard() {
+    board.replaceChildren();
+    delete board.dataset.surface;
+    version = "";
+  }
   const notice = document.querySelector("[role=status]");
   let cards = [];
   let initialized = false;
@@ -164,9 +178,10 @@
     else notice.textContent = "";
     scrollTo(0, state.top || 0);
     const tile = [...(board.hidden ? grid : board).children].find(item => item.dataset.card === state.card);
-    if (tile && !keep) {
-      openCard(cards.find(card => card.id === state.card));
-    } else if (!tile && state.card) {
+    const selected = cards.find(card => card.id === state.card);
+    if (tile && selected && !keep) {
+      openCard(selected);
+    } else if (!keep && state.card) {
       history.back();
     }
   }
@@ -207,6 +222,7 @@
       return tile.dataset.card === card.id && tile.firstElementChild.getAttribute("src") === asset(`${card.id}.webp`)
         && tile.querySelector(".caption > span").firstChild?.textContent === card.name;
     })) return;
+    const focused = grid.contains(document.activeElement) && document.activeElement.dataset.card;
     grid.replaceChildren(...matches.map(card => {
       const tile = document.createElement("button");
       const image = new Image();
@@ -224,6 +240,23 @@
       bindCard(tile, card);
       return tile;
     }));
+    if (focused) [...grid.children].find(tile => tile.dataset.card === focused)?.focus({preventScroll:true});
+  }
+
+  function tapArea(target, targets, image) {
+    const {x,y,w,h} = target;
+    let roomX = 2 * Math.min(x, 1-x-w);
+    let roomY = 2 * Math.min(y, 1-y-h);
+    // Split each gap on its wider axis. Percentage limits follow rotation and resizing.
+    for (const other of targets) {
+      if (other === target) continue;
+      const dx = Math.max(other.x-x-w, x-other.x-other.w);
+      const dy = Math.max(other.y-y-h, y-other.y-other.h);
+      if (dx * image.naturalWidth >= dy * image.naturalHeight) roomX = Math.min(roomX, dx);
+      else roomY = Math.min(roomY, dy);
+    }
+    const span = (size, room) => `clamp(${100*size}%, 44px, ${100*(size+Math.max(0,room))}%)`;
+    return {left:`${100*(x+w/2)}%`, top:`${100*(y+h/2)}%`, width:span(w,roomX), height:span(h,roomY)};
   }
 
   async function load() {
@@ -246,17 +279,37 @@
       const fallback = !response.ok && await read("cards");
       if (fallback && !fallback.ok) throw new Error(`Collection: ${fallback.status}`);
       const {cards:updated, board:next} = fallback ? {cards:await fallback.json(), board:null} : await response.json();
-      const changedView = !!version !== !!next;
+      // Confirmed removals cannot wait for the replacement publication's artwork.
+      const visible = new Set(updated.map(card => card.id));
+      const withdrawn = initialized && cards.some(card => !visible.has(card.id));
+      if (withdrawn) {
+        remember();
+        const returnIndex = viewer.open && !visible.has(viewer.dataset.card) && !grid.hidden
+          ? [...grid.children].findIndex(tile => tile.dataset.card === viewer.dataset.card) : -1;
+        cards = cards.filter(card => visible.has(card.id));
+        for (const key of icons.keys()) if (!visible.has(key)) icons.delete(key);
+        for (const tile of [...grid.children]) if (!visible.has(tile.dataset.card)) tile.remove();
+        // The complete board is one flattened image; removing a button cannot erase its art.
+        clearBoard();
+        options();
+        restore();
+        if (returnIndex >= 0) {
+          const neighbor = grid.children[Math.min(returnIndex, grid.childElementCount - 1)];
+          (neighbor || filters[0]).focus({preventScroll:true});
+        }
+      }
+      const hadBoard = !!version;
       if (next?.image && (!pages || next.version !== version)) {
         const image = new Image();
         image.alt = next.surface.replace("-", " ") + " board";
         image.src = next.image;
         await image.decode();
-        const targets = next.targets.map(({id,x,y,w,h}) => {
-          const card = updated.find(c => c.id === id);
+        const targets = next.targets.map(target => {
+          const card = updated.find(c => c.id === target.id);
+          if (!card) throw new Error("Board target outside player collection");
           const button = document.createElement("button");
           button.setAttribute("aria-label", card.name);
-          Object.assign(button.style, {left:`${100*x}%`, top:`${100*y}%`, width:`${100*w}%`, height:`${100*h}%`});
+          Object.assign(button.style, tapArea(target, next.targets, image));
           bindCard(button, card);
           return button;
         });
@@ -264,8 +317,7 @@
         board.dataset.surface = next.surface;
         version = next.version;
       } else if (!next) {
-        board.replaceChildren();
-        version = "";
+        clearBoard();
       }
       const artChanged = latest && manifest && JSON.stringify(latest.assets) !== JSON.stringify(manifest.assets);
       manifest = latest;
@@ -277,17 +329,8 @@
           if (card) openCard(card);
         }
       }
-      const visible = new Set(updated.map(card => card.id));
-      const regroup = artChanged || !initialized || changedView || updated.length !== cards.length ||
+      const regroup = artChanged || !initialized || hadBoard !== !!version || updated.length !== cards.length ||
         updated.some((card, i) => card.id !== cards[i].id);
-      for (const key of icons.keys()) if (!visible.has(key)) icons.delete(key);
-      const withdrawn = initialized && cards.some(card => !visible.has(card.id));
-      if (withdrawn) {
-        remember();
-        cards = cards.filter(card => visible.has(card.id));
-        options();
-        restore();
-      }
       if (!paint && updated.some(card => card.art)) {
         try {
           await preparePainter();
@@ -310,7 +353,7 @@
           console.error(error);
         }
       }));
-      if (!regroup || (!changedView && withdrawn && cards.length === updated.length)) {
+      if (!regroup) {
         for (const card of updated) {
           const name = grid.querySelector(`[data-card="${card.id}"] .caption > span`);
           if (name) details(name, card);

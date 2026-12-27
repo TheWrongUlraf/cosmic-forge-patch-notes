@@ -18,8 +18,14 @@ globalThis.CosmicOwlGiftArt = {"scale":4,"rim":123.33333333333333,"atlas":"/asse
   function decodeNext() {
     // Recheck the selected figure at admission. Even a hidden layer can be
     // required for its first frame. Give the oldest waiter a regular turn.
+    // Workshop stays visible until the requested board has a complete first frame.
+    const doc = root.document;
+    const requested = doc?.getElementById?.("hare-board-tab")?.getAttribute("aria-busy") === "true"
+      && doc.getElementById(doc.documentElement.dataset.boardTab)?.getAttribute("aria-controls");
+    const returning = requested && doc.getElementById(requested);
     const priority = promotions < MAX_DECODE_PROMOTIONS
-      ? readyDecodes.findIndex(({ figure }) => figure?.isConnected && !figure.closest("[hidden]"))
+      ? readyDecodes.findIndex(({ figure }) => figure?.isConnected &&
+          (returning ? returning.contains(figure) : !figure.closest("[hidden]")))
       : -1;
     promotions = priority > 0 ? promotions + 1 : 0;
     const [next] = readyDecodes.splice(Math.max(0, priority), 1);
@@ -133,6 +139,20 @@ globalThis.CosmicOwlGiftArt = {"scale":4,"rim":123.33333333333333,"atlas":"/asse
     if (!gift || !Object.hasOwn(STATES, state)) throw new Error("Choose an existing Guardian Gift and state.");
     gift.state = state;
   }
+  function headingArt(heading, image) {
+    heading.querySelector(".gift-heading-art")?.remove();
+    if (!(image instanceof HTMLCanvasElement || image instanceof HTMLImageElement)) return;
+    if (image instanceof HTMLImageElement && (!image.complete || !image.naturalWidth)) return;
+    if (!image.width || !image.height) return;
+    const tile = document.createElement("canvas");
+    tile.className = "gift-heading-art";
+    tile.setAttribute("aria-hidden", "true");
+    tile.width = tile.height = 64;
+    const paint = tile.getContext("2d");
+    if (!paint) return;
+    paint.drawImage(image, 0, 0, tile.width, tile.height);
+    heading.prepend(tile);
+  }
   function visibilityChoice(id, text, checked, onChange, icon = null) {
     const label = document.createElement("label"), input = document.createElement("input");
     input.type = "checkbox"; input.value = id; input.checked = checked;
@@ -158,9 +178,14 @@ globalThis.CosmicOwlGiftArt = {"scale":4,"rim":123.33333333333333,"atlas":"/asse
       button.setAttribute("aria-description", STATE_DESCRIPTIONS[state]);
     }
   }
+  function statusEntry(container, done) {
+    return container.querySelector('[data-gift-status][aria-pressed="true"]:enabled') ?? done;
+  }
   function moreCorrections(container, nodes) {
     const details = document.createElement("details"), summary = document.createElement("summary");
-    details.className = "menu-more-corrections"; summary.textContent = "More corrections";
+    details.className = "menu-more-corrections";
+    summary.textContent = nodes.length === 1 && nodes[0].dataset?.correction === "duration"
+      ? "Adjust nights" : "More corrections";
     details.append(summary, ...nodes); container.append(details);
     return details;
   }
@@ -168,6 +193,8 @@ globalThis.CosmicOwlGiftArt = {"scale":4,"rim":123.33333333333333,"atlas":"/asse
     const editor = document.createElement("div");
     editor.className = "board-inline-number";
     const host = target.closest("svg")?.parentElement ?? target.parentElement;
+    // A commit can detach the opener before focus returns. Other panels reuse its label.
+    const scope = target.closest("[role=tabpanel], section") ?? host;
     const box = target.getBoundingClientRect(), parent = host.getBoundingClientRect();
     const bounds = target.dataset.numberBounds ? JSON.parse(target.dataset.numberBounds)
       : { x: 0, y: 0, width: 1, height: 1 };
@@ -199,7 +226,6 @@ globalThis.CosmicOwlGiftArt = {"scale":4,"rim":123.33333333333333,"atlas":"/asse
     function restoreFocus() {
       // A commit may redraw the board a few frames later; follow the opener to its replacement until focus settles.
       const label = target.getAttribute("aria-label");
-      const scope = target.closest("[role=tabpanel], section") ?? document;
       const until = performance.now() + 1000;
       let last = null;
       const opener = () => target.isConnected ? target : label
@@ -370,13 +396,14 @@ globalThis.CosmicOwlGiftArt = {"scale":4,"rim":123.33333333333333,"atlas":"/asse
       // Registered pupil of the stock 128 x 114 eye; leave the violet eyelid intact.
       const pupil = new Path2D("M55 30 Q64 26 82 36 L94 43 Q101 61 85 78 Q66 94 47 79 Q32 63 39 43 Z");
       ctx.save(); ctx.clip(pupil); ctx.clearRect(0, 0, 128, 114); ctx.restore();
-      const ready = await eyeImage(canvas);
-      const [active, used] = await Promise.all(["active", "used"].map(state => legacyStateIcon(ready, state, pupil)));
-      const frames = { ready, active, used };
+      const frames = eyeImage(canvas).then(async ready => {
+        const [active, used] = await Promise.all(["active", "used"].map(state => legacyStateIcon(ready, state, pupil)));
+        return { ready, active, used };
+      });
       const entries = await Promise.all(gazes.map(async gaze => {
         const glyph = new Image(); glyph.src = source(gaze);
-        await decodeImage(glyph, `Owl Legacy Gaze: ${gaze}`);
-        const variants = await Promise.all(Object.entries(frames).map(async ([state, frame]) => {
+        const [layers] = await Promise.all([frames, decodeImage(glyph, `Owl Legacy Gaze: ${gaze}`)]);
+        const variants = await Promise.all(Object.entries(layers).map(async ([state, frame]) => {
           const result = document.createElement("canvas");
           result.width = 128; result.height = 114;
           const paint = result.getContext("2d");
@@ -386,9 +413,24 @@ globalThis.CosmicOwlGiftArt = {"scale":4,"rim":123.33333333333333,"atlas":"/asse
         }));
         return [gaze, Object.fromEntries(variants)];
       }));
-      return { none: frames, ...Object.fromEntries(entries) };
+      return { none: await frames, ...Object.fromEntries(entries) };
   }
-  function anchorMenu(popup, getTarget) {
+  function cycleMenuTab(event) {
+    if (event.key !== "Tab" || event.defaultPrevented || event.isComposing
+        || event.ctrlKey || event.altKey || event.metaKey) return;
+    const controls = [...event.currentTarget.querySelectorAll("button, input, select, textarea, a[href], [tabindex]")]
+      .filter(el => el.tabIndex >= 0 && !el.matches(":disabled") && !el.closest("[inert]")
+        && el.getClientRects().length && getComputedStyle(el).visibility === "visible");
+    const stops = controls.filter(el => {
+      if (el.type !== "radio" || !el.name) return true;
+      const group = controls.filter(other => other.type === "radio" && other.name === el.name);
+      return el === (group.find(other => other.checked) || group[0]);
+    });
+    if (event.target !== (event.shiftKey ? stops[0] : stops.at(-1))) return;
+    event.preventDefault();
+    (event.shiftKey ? stops.at(-1) : stops[0]).focus();
+  }
+  function anchorMenu(popup, getTarget, avoid = null) {
     const keys = ["position", "left", "top", "right", "bottom", "maxWidth", "maxHeight", "overflowY"];
     let original = null, observedParent = null;
     function position() {
@@ -405,7 +447,8 @@ globalThis.CosmicOwlGiftArt = {"scale":4,"rim":123.33333333333333,"atlas":"/asse
         if (observedParent) observer.unobserve(observedParent);
         observer.observe(parent); observedParent = parent;
       }
-      const parentBox = parent.getBoundingClientRect(), targetBox = target.getBoundingClientRect();
+      const parentBox = parent.getBoundingClientRect();
+      let targetBox = target.getBoundingClientRect();
       const scaleX = parentBox.width / parent.offsetWidth, scaleY = parentBox.height / parent.offsetHeight;
       const viewport = window.visualViewport;
       const gap = 8, edge = 8;
@@ -419,6 +462,12 @@ globalThis.CosmicOwlGiftArt = {"scale":4,"rim":123.33333333333333,"atlas":"/asse
       popup.style.maxHeight = `${Math.max(1, bottom - top) / scaleY}px`;
       popup.style.overflowY = "auto";
       const box = popup.getBoundingClientRect();
+      const area = avoid?.getBoundingClientRect();
+      if (area && (area.right + gap + box.width <= right || area.left - gap - box.width >= left ||
+          area.bottom + gap + box.height <= Math.min(parentBox.bottom, bottom) ||
+          area.top - gap - box.height >= top)) {
+        targetBox = area;
+      }
       const after = right - targetBox.right - gap, before = targetBox.left - gap - left;
       let x = after >= box.width || after >= before ? targetBox.right + gap : targetBox.left - gap - box.width;
       x = Math.max(left, Math.min(x, right - box.width));
@@ -465,11 +514,12 @@ globalThis.CosmicOwlGiftArt = {"scale":4,"rim":123.33333333333333,"atlas":"/asse
     counterSave.id = "hare-duration-correct";
     const counterCancel = document.createElement("button");
     counterCancel.type = "button"; counterCancel.textContent = "Cancel";
-    counterCancel.addEventListener("click", () => { counterDirty = false; counterEditor.hidden = true; });
+    counterCancel.addEventListener("click", closeCounter);
     counterEditor.append(counterError, counterSave, counterCancel); overlay.append(counterEditor);
     let gifts = [], steadyStrides = [], steadyReward = { status: "eligible", actionId: null, stars: 0 }, disabled = true;
     let legacyStarsEnabled = false;
     let counterGift = "burrows-shelter";
+    let fromTracker = false;
     let countWarning = "";
     let game = null, counterDirty = false, popupGift = null;
     let hareTrail, trailEditor = null;
@@ -481,6 +531,7 @@ globalThis.CosmicOwlGiftArt = {"scale":4,"rim":123.33333333333333,"atlas":"/asse
     const menuTarget = () => popupGift
       ? targets.find(target => target.dataset.giftId === popupGift) : add;
     const positionMenu = anchorMenu(popup, menuTarget);
+    popup.addEventListener("keydown", cycleMenuTab);
     function dismissMenu() {
       popup.hidden = true;
       add.setAttribute("aria-expanded", "false");
@@ -488,8 +539,17 @@ globalThis.CosmicOwlGiftArt = {"scale":4,"rim":123.33333333333333,"atlas":"/asse
       const target = menuTarget();
       (target?.isConnected && !target.disabled ? target : add).focus({ preventScroll: true });
     }
-    const positionCounter = anchorMenu(counterEditor, () =>
-      targets.find(target => target.dataset.giftId === counterGift));
+    const counterAnchor = () => targets.find(target => target.dataset.giftId === counterGift);
+    const positionCounter = anchorMenu(counterEditor, counterAnchor);
+    function closeCounter() {
+      const restore = !counterEditor.hidden &&
+        (counterEditor.contains(document.activeElement) || document.activeElement === document.body);
+      counterDirty = false;
+      counterEditor.hidden = true;
+      if (!restore) return;
+      const tracker = fromTracker && targets.find(target => target.dataset.durationGift === counterGift);
+      (tracker || counterAnchor() || add).focus({ preventScroll: true });
+    }
     function place(element, position) {
       element.style.left = `${position.x / 1408 * 100}%`;
       element.style.top = `${position.y / 768 * 100}%`;
@@ -622,6 +682,7 @@ globalThis.CosmicOwlGiftArt = {"scale":4,"rim":123.33333333333333,"atlas":"/asse
       popup.append(heading);
       if (id) {
         const gift = gifts.find(g => g.id === id);
+        headingArt(heading, assets.get(assetSource(id, gift.state)));
         stateChoices(action, gift, state => {
           const current = gifts.find(g => g.id === id);
           if (!current || current.state === state) return;
@@ -639,10 +700,14 @@ globalThis.CosmicOwlGiftArt = {"scale":4,"rim":123.33333333333333,"atlas":"/asse
         }
         const correctionStart = popup.childNodes.length;
         if (id === "steady-strides") editNights();
-        if (NIGHT_LABELS[id]) action("Nights remaining", () => {
-          const current = gifts.find(g => g.id === id);
-          if (current) openCounter(current);
-        }).dataset.effectControl = "";
+        if (NIGHT_LABELS[id]) {
+          const timer = action("Nights remaining", () => {
+            const current = gifts.find(g => g.id === id);
+            if (current) openCounter(current);
+          });
+          timer.dataset.effectControl = "";
+          timer.dataset.correction = "duration";
+        }
         const corrections = [...popup.childNodes].slice(correctionStart);
         if (corrections.length) moreCorrections(popup, corrections);
       } else {
@@ -663,10 +728,10 @@ globalThis.CosmicOwlGiftArt = {"scale":4,"rim":123.33333333333333,"atlas":"/asse
           popup.append(label);
         }
       }
-      action("Done", dismissMenu);
+      const done = action("Done", dismissMenu);
       updateCounter();
       positionMenu();
-      popup.querySelector("button:not(:disabled), input:not(:disabled)")?.focus();
+      (id ? statusEntry(popup, done) : popup.querySelector("input:enabled") ?? done).focus();
     }
     function changeHareMarking(index, marking) {
       if (!hareTrail || !Number.isInteger(index) || index < 0 || index > 6
@@ -760,6 +825,7 @@ globalThis.CosmicOwlGiftArt = {"scale":4,"rim":123.33333333333333,"atlas":"/asse
           board.insertBefore(count, document.querySelector(".board-text")); images.push(count);
           const countTarget = document.createElement("button");
           countTarget.type = "button"; countTarget.className = "shelter-count-target";
+          countTarget.dataset.durationGift = gift.id;
           countTarget.style.left = `${(position.x + position.width / 2) / 1408 * 100}%`;
           countTarget.style.top = `${(countCenter - countHeight / 2) / 768 * 100}%`;
           countTarget.style.width = image.style.width;
@@ -771,7 +837,7 @@ globalThis.CosmicOwlGiftArt = {"scale":4,"rim":123.33333333333333,"atlas":"/asse
             event.stopPropagation();
             const selected = pointerGift(event, gift.id);
             if (selected !== gift.id) { open(selected); return; }
-            openCounter(gift);
+            openCounter(gift, true);
           });
           overlay.append(countTarget); targets.push(countTarget);
         }
@@ -808,13 +874,14 @@ globalThis.CosmicOwlGiftArt = {"scale":4,"rim":123.33333333333333,"atlas":"/asse
         if (!countWarning && !counterDirty) counterEditor.hidden = true;
       }
     });
-    function openCounter(gift) {
+    function openCounter(gift, tracker = false) {
       if (counterDirty) {
         popup.hidden = true; counterEditor.hidden = false;
         if (gift.id !== counterGift) counterError.textContent = "Apply or cancel the current correction before editing another Gift.";
         counterInput.focus(); return;
       }
       counterGift = gift.id;
+      fromTracker = tracker;
       counterDirty = false;
       counterCaption.textContent = NIGHT_LABELS[gift.id];
       popup.hidden = true; counterEditor.hidden = false;
@@ -833,13 +900,13 @@ globalThis.CosmicOwlGiftArt = {"scale":4,"rim":123.33333333333333,"atlas":"/asse
       const gift = counterGift, remaining = counterInput.value;
       await game.correctDuration(gift, remaining);
       if (game.canCorrectDuration(gift) && game.duration(gift) === String(BigInt(remaining))) {
-        counterDirty = false; counterEditor.hidden = true;
+        closeCounter();
       }
     });
     counterEditor.addEventListener("keydown", event => {
       if (event.isComposing) return;
-      if (event.key === "Enter") { event.preventDefault(); counterSave.click(); }
-      if (event.key === "Escape") { counterDirty = false; counterEditor.hidden = true; }
+      if (event.key === "Enter" && event.target === counterInput) { event.preventDefault(); counterSave.click(); }
+      if (event.key === "Escape") { event.preventDefault(); closeCounter(); }
     });
     counterEditor.addEventListener("focusout", event => {
       if (!counterEditor.contains(event.relatedTarget) && !countWarning && !counterDirty) counterEditor.hidden = true;
@@ -1238,9 +1305,9 @@ globalThis.CosmicOwlGiftArt = {"scale":4,"rim":123.33333333333333,"atlas":"/asse
     drawOwlPower, owlPowerControls,
     legacyTrackerVisible, drawAwakenProgress, nightTrackerBounds, imprintTrackerBounds,
     drawTrackerSprite, drawNightCollection, drawPredictionTrack,
-    framedIcon, legacyStateIcon, prepareOwlLegacyEyes, anchorMenu,
+    framedIcon, legacyStateIcon, prepareOwlLegacyEyes, anchorMenu, cycleMenuTab,
     drawNightIcons, drawCycleDirection, nightError,
-    changeState, stateChoices, visibilityChoice, moreCorrections, inlineNumber, numberBounds, STATES, canFade, owlStatus };
+    changeState, stateChoices, statusEntry, visibilityChoice, headingArt, moreCorrections, inlineNumber, numberBounds, STATES, canFade, owlStatus };
 })(globalThis);
 
 (function (root) {
@@ -1580,6 +1647,7 @@ globalThis.CosmicOwlGiftArt = {"scale":4,"rim":123.33333333333333,"atlas":"/asse
     let settled = false, commandPending = false, game = null, hasState = false;
     let prepared = false, artError = "", preparing, menuId = null, returnFocus = manager, popupReturnHome = null;
     const positionMenu = root.CosmicBoardGifts.anchorMenu(popup, () => returnFocus);
+    popup.addEventListener("keydown", root.CosmicBoardGifts.cycleMenuTab);
     let appearancePrepared = false;
     const appearanceReady = Promise.all(layers.map(image =>
       root.CosmicBoardGifts.decodeImage(image, "Owl artwork"))).then(() => { appearancePrepared = true; });
@@ -1610,7 +1678,7 @@ globalThis.CosmicOwlGiftArt = {"scale":4,"rim":123.33333333333333,"atlas":"/asse
       for (const gift of entries) void tooltips?.warmCard?.(gift.id);
       function add(key, source, description, frame) {
         const image = new Image(); image.src = source; image.alt = "";
-        pending.push(root.CosmicBoardGifts.decodeImage(image, description).then(async () => {
+        pending.push(root.CosmicBoardGifts.decodeImage(image, description, area.closest("figure")).then(async () => {
           next.set(key, frame ? await root.CosmicBoardGifts.framedIcon(image) : image);
           if (key === "owl-legacy:ready") {
             next.set("owl-legacy:eyes", await root.CosmicBoardGifts.prepareOwlLegacyEyes(image));
@@ -1646,13 +1714,13 @@ globalThis.CosmicOwlGiftArt = {"scale":4,"rim":123.33333333333333,"atlas":"/asse
         cacheWarning = `Cached Owl catalog could not be shown: ${error.message}`;
       }
     }
-    function close() {
+    function close(restoreFocus = true) {
       popup.hidden = true;
       returnFocus.setAttribute("aria-expanded", "false");
       manager.setAttribute("aria-expanded", "false");
       for (const button of giftButtons.values()) button.setAttribute("aria-expanded", "false");
       positionMenu();
-      (returnFocus.isConnected ? returnFocus : manager).focus();
+      if (restoreFocus) (returnFocus.isConnected ? returnFocus : manager).focus();
       if (popupReturnHome) {
         popupReturnHome.append(popup);
         popupReturnHome = null;
@@ -1692,6 +1760,7 @@ globalThis.CosmicOwlGiftArt = {"scale":4,"rim":123.33333333333333,"atlas":"/asse
       perspectivesPicker = null;
       const heading = document.querySelector("#owl-gift-menu-title");
       heading.textContent = id ? catalog.find(gift => gift.id === id).label : "Owl Gifts";
+      if (id) root.CosmicBoardGifts.headingArt(heading, giftButtons.get(id)?.firstElementChild);
       if (id === null) {
         for (const gift of catalog) {
           menu.append(root.CosmicBoardGifts.visibilityChoice(gift.id, gift.label, state.gifts.includes(gift.id), input => {
@@ -1807,6 +1876,7 @@ globalThis.CosmicOwlGiftArt = {"scale":4,"rim":123.33333333333333,"atlas":"/asse
             if (input.reportValidity()) void apply(input.value);
           });
           const correction = document.createElement("div");
+          correction.dataset.correction = key;
           correction.className = "menu-correction"; correction.append(label, save);
           menu.append(correction);
         }
@@ -1829,7 +1899,10 @@ globalThis.CosmicOwlGiftArt = {"scale":4,"rim":123.33333333333333,"atlas":"/asse
           if (!settled || !prepared || !shared.canAct()) return;
           void game?.invokeHoot();
         });
-        menu.append(activation);
+        const reason = document.createElement("p");
+        reason.id = "owl-card-action-blocker";
+        activation.setAttribute("aria-describedby", reason.id);
+        menu.append(reason, activation);
         const correctionLabel = document.createElement("label"), correction = document.createElement("input");
         correction.id = "hoot-activation-correction"; correction.type = "number";
         correction.min = "0"; correction.max = "5"; correction.step = "1";
@@ -1886,12 +1959,22 @@ globalThis.CosmicOwlGiftArt = {"scale":4,"rim":123.33333333333333,"atlas":"/asse
           if (nodes.length) {
             const details = root.CosmicBoardGifts.moreCorrections(menu, nodes);
             menu.insertBefore(details, menu.querySelector(".owl-gift-visibility"));
+            if (perspectivesPicker) {
+              details.addEventListener("toggle", () => {
+                if (!details.isConnected || popup.hidden) return;
+                // Keep the disclosure reachable even when the whole section cannot fit.
+                menu.scrollTop = details.open ? details.offsetTop - menu.offsetTop : 0;
+              });
+            }
           }
         }
       }
       renderMenu();
       positionMenu();
-      (menu.querySelector('[aria-pressed="true"]') || menu.querySelector("input, button"))?.focus();
+      const entry = menu.querySelector("[data-gift-status]")
+        ? root.CosmicBoardGifts.statusEntry(menu, document.querySelector("#owl-gift-done"))
+        : menu.querySelector('[aria-pressed="true"]') || menu.querySelector("input, button");
+      entry?.focus();
     }
     function clarityAmount(progress) {
       return progress ? `${progress.gained}/${progress.target}` : "\u2014";
@@ -2034,6 +2117,7 @@ globalThis.CosmicOwlGiftArt = {"scale":4,"rim":123.33333333333333,"atlas":"/asse
       for (const button of menu.querySelectorAll("[data-gift-status]")) {
         const next = button.dataset.giftStatus;
         const selected = game?.giftStatus?.(menuId) === next;
+        if (!selected) button.removeAttribute("aria-describedby");
         const needsPrediction = menuId === "foresight" && next === "active" && !selected && !foresightPicker?.value;
         button.setAttribute("aria-pressed", String(selected));
         button.disabled = commandPending || !prepared || !game?.canCorrectGiftStatus?.(menuId)
@@ -2172,7 +2256,16 @@ globalThis.CosmicOwlGiftArt = {"scale":4,"rim":123.33333333333333,"atlas":"/asse
         }
       }
       const blocker = menu.querySelector("#owl-card-action-blocker");
-      if (blocker) blocker.hidden = !blocker.textContent;
+      if (blocker) {
+        if (activation || !blocker.textContent) {
+          blocker.textContent = game?.giftStatus?.(menuId) === "ready"
+            ? game.owlInvokeBlocker?.(menuId, foresightPicker?.value) || "" : "";
+        }
+        blocker.hidden = !blocker.textContent;
+        const selected = menu.querySelector('[data-gift-status][aria-pressed="true"]');
+        if (selected && !blocker.hidden) selected.setAttribute("aria-describedby", blocker.id);
+        else selected?.removeAttribute("aria-describedby");
+      }
     }
     function foresightDescription(effect) {
       if (!effect.prediction) return "no prediction yet";
@@ -2269,11 +2362,11 @@ globalThis.CosmicOwlGiftArt = {"scale":4,"rim":123.33333333333333,"atlas":"/asse
       catch (error) { status.textContent = `Local Owl Gifts unavailable: ${error.message}`; }
     }
     manager.addEventListener("click", event => open(pointerCard(event, null)));
-    document.querySelector("#owl-gift-done").addEventListener("click", close);
+    document.querySelector("#owl-gift-done").addEventListener("click", () => close());
     document.addEventListener("keydown", event => { if (!popup.hidden && event.key === "Escape") { event.preventDefault(); close(); } });
     document.addEventListener("click", event => {
       if (!popup.hidden && !popup.contains(event.target) && !area.contains(event.target)
-          && ![...giftButtons.values()].some(button => button.contains(event.target))) close();
+          && ![...giftButtons.values()].some(button => button.contains(event.target))) close(false);
     });
     useShared.addEventListener("click", () => shared.load({ discard: true }));
     legacy.onChange(render);
