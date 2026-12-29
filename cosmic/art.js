@@ -1675,7 +1675,6 @@ globalThis.CosmicOwlGiftArt = {"scale":4,"rim":123.33333333333333,"atlas":"/asse
     }
     function loadImages(entries) {
       const next = new Map(), pending = [];
-      for (const gift of entries) void tooltips?.warmCard?.(gift.id);
       function add(key, source, description, frame) {
         const image = new Image(); image.src = source; image.alt = "";
         pending.push(root.CosmicBoardGifts.decodeImage(image, description, area.closest("figure")).then(async () => {
@@ -2382,6 +2381,7 @@ globalThis.CosmicOwlGiftArt = {"scale":4,"rim":123.33333333333333,"atlas":"/asse
     });
     useShared.addEventListener("click", () => shared.load({ discard: true }));
     legacy.onChange(render);
+    for (const id of CARD_IDS) void tooltips?.warmCard?.(id);
     const previewSettled = restoreCatalog();
     shared.restorePreview();
     render();
